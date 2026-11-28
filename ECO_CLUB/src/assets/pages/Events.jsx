@@ -1,11 +1,17 @@
 import { useEffect, useRef, useState } from 'react'
 import EventCard from '../components/EventCard'
-import { showToast } from '../data/toast'
 import { api, getHashParts, navigateTo } from '../data/api'
+import { downloadEventIcs } from '../data/calendar'
 import { imageAddress, imageKey, natureDates } from '../data/events'
+import { showToast } from '../data/toast'
 import woodland from '../events-woodland.jpg'
 import homeCover from '../hero.png'
 
+const FOREST = '#214E34'
+const IVORY = '#F8F7F2'
+const OLIVE = '#8A9A5B'
+const GOLD = '#C5A46D'
+const headingFont = '"DM Serif Text", Georgia, serif'
 const weekdays = ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun']
 
 function dateKey(date) {
@@ -25,7 +31,7 @@ function observances(year) {
   }))
 }
 
-function EventEditor({ mode, banner, usedImages, onSave, onClose }) {
+function EventEditor({ mode, banner, usedImages, canUpload, onSave, onClose }) {
   const dialog = useRef(null)
   useEffect(() => {
     const panel = dialog.current
@@ -38,10 +44,36 @@ function EventEditor({ mode, banner, usedImages, onSave, onClose }) {
   const [imageFailed, setImageFailed] = useState(false)
   const [error, setError] = useState('')
   const [start, setStart] = useState('')
+  const [uploading, setUploading] = useState(false)
+
   let url = ''
-  try { url = imageAddress(input) } catch { /* Incomplete URL while typing. */ }
+  if (input.startsWith('/uploads/')) {
+    url = input
+  } else {
+    try { url = imageAddress(input) } catch { /* Incomplete URL while typing. */ }
+  }
+
   function alreadyUsed(value) {
-    return value && (creating || value !== banner) && usedImages.includes(imageKey(value))
+    return value && !value.startsWith('/uploads/') && (creating || value !== banner) && usedImages.includes(imageKey(value))
+  }
+
+  async function handleFileUpload(e) {
+    const file = e.target.files?.[0]
+    e.target.value = ''
+    if (!file) return
+    setUploading(true)
+    setError('')
+    try {
+      const res = await api.uploadFile(file, 'image')
+      setInput(res.url)
+      setPreview(res.url)
+      setImageFailed(false)
+      showToast(`Uploaded ${file.name}`)
+    } catch (err) {
+      setError(err.message || 'Upload failed')
+    } finally {
+      setUploading(false)
+    }
   }
 
   async function submit(e) {
@@ -53,7 +85,7 @@ function EventEditor({ mode, banner, usedImages, onSave, onClose }) {
       setError('Enter an event name and an end time after the start.')
       return
     }
-    if (input.trim() && (!url || preview !== url || alreadyUsed(url))) {
+    if (input.trim() && (!url || (!url.startsWith('/uploads/') && preview !== url) || alreadyUsed(url))) {
       setError('Choose a different image with a working preview.')
       return
     }
@@ -82,9 +114,17 @@ function EventEditor({ mode, banner, usedImages, onSave, onClose }) {
           <label>Location<input name="location" maxLength="180" /></label>
           <label>Description<textarea name="description" rows="2" maxLength="2000" /></label>
         </>}
-        <label>{creating ? 'Event cover image (optional)' : 'Background image URL'}<input type="url" value={input} autoFocus={!creating} placeholder="https://…" onChange={e => {
+        <label>{creating ? 'Event cover image (optional)' : 'Background image URL'}<input type="text" value={input} autoFocus={!creating} placeholder="https://… or upload below" onChange={e => {
           setInput(e.target.value); setPreview(''); setImageFailed(false); setError('')
         }} /></label>
+        {canUpload && (
+          <div className="mt-2">
+            <label className="inline-flex items-center gap-2 px-3 py-1.5 rounded-full text-xs font-semibold cursor-pointer" style={{ backgroundColor: FOREST, color: IVORY, width: 'auto', marginTop: 0 }}>
+              {uploading ? 'Uploading...' : '⬆ Upload Cover Image'}
+              <input type="file" accept="image/*" onChange={handleFileUpload} disabled={uploading} className="hidden" />
+            </label>
+          </div>
+        )}
         <p>In Google Images, open the picture and choose “Copy image address”.</p>
         {input.trim() && (!url || imageFailed || alreadyUsed(url)) && <p role="alert">{alreadyUsed(url) ? 'This picture is already used. Choose another image.' : 'Use a public link that opens the image itself.'}</p>}
         {url && !alreadyUsed(url) && <img className="cover-preview" key={input} src={url} alt="Background preview"
@@ -98,7 +138,17 @@ function EventEditor({ mode, banner, usedImages, onSave, onClose }) {
   )
 }
 
-export default function Events({ events = [], banner = '', imageHistory = [], saveBoard, currentUser = null, refreshAll }) {
+export default function Events({
+  events = [],
+  banner = '',
+  imageHistory = [],
+  saveBoard,
+  currentUser = null,
+  backendAvailable = true,
+  galleryData,
+  achieveData,
+  refreshAll,
+}) {
   const [today, setToday] = useState(() => new Date())
   useEffect(() => {
     const refresh = () => setToday(new Date())
@@ -109,8 +159,12 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
   const [editor, setEditor] = useState('')
   const [notice, setNotice] = useState('')
   const [filter, setFilter] = useState('All')
+  const [search, setSearch] = useState('')
   const [calendarOpen, setCalendarOpen] = useState(false)
   const [highlightEventId, setHighlightEventId] = useState('')
+  const [detailModal, setDetailModal] = useState(null)
+  const [detailLoading, setDetailLoading] = useState(false)
+
   const todayKey = dateKey(today)
   const [month, setMonth] = useState(() => new Date(today.getFullYear(), today.getMonth(), 1))
   const [selected, setSelected] = useState('')
@@ -132,6 +186,44 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
     window.addEventListener('hashchange', checkHighlight)
     return () => window.removeEventListener('hashchange', checkHighlight)
   }, [events.length])
+
+  useEffect(() => {
+    if (!detailModal) return
+    const onKey = e => {
+      if (e.key === 'Escape') setDetailModal(null)
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [detailModal])
+
+  async function inspectEvent(ev) {
+    const fallbackDetail = {
+      event: ev,
+      gallery: {
+        photos: (galleryData?.photos || []).filter(p => p.eventId === ev.id),
+        albums: (galleryData?.albums || []).filter(a => a.eventId === ev.id),
+        videos: (galleryData?.videos || []).filter(v => v.eventId === ev.id),
+        beforeAfter: (galleryData?.beforeAfter || []).filter(b => b.eventId === ev.id),
+      },
+      achievements: {
+        awards: (achieveData?.awards || []).filter(a => a.eventId === ev.id),
+        certificates: (achieveData?.certificates || []).filter(c => c.eventId === ev.id),
+        timeline: (achieveData?.timeline || []).filter(t => t.eventId === ev.id),
+        stories: (achieveData?.stories || []).filter(s => s.eventId === ev.id),
+      },
+    }
+    setDetailModal(fallbackDetail)
+    if (!backendAvailable || !ev.id || ev.id.startsWith('local-')) return
+    setDetailLoading(true)
+    try {
+      const remote = await api.getEventDetail(ev.id)
+      setDetailModal(remote)
+    } catch {
+      // Fallback already shown cleanly.
+    } finally {
+      setDetailLoading(false)
+    }
+  }
 
   const year = month.getFullYear()
   const monthIndex = month.getMonth()
@@ -157,9 +249,10 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
     'https://images.unsplash.com/photo-1470770841072-f978cf4d019e',
   ].map(imageKey).filter(Boolean)
 
+  const canManage = Boolean(currentUser && (currentUser.role === 'admin' || currentUser.role === 'editor'))
+
   async function save(event, url) {
-    const canManage = currentUser && (currentUser.role === 'admin' || currentUser.role === 'editor')
-    if (canManage) {
+    if (canManage && backendAvailable) {
       if (event) {
         await api.createEvent(event)
       } else {
@@ -202,8 +295,16 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
   }
 
   const lists = { 'Live now': active, Upcoming: upcoming, Past: past.slice().reverse() }
-  const entries = Object.entries(lists).filter(([label]) => filter === 'All' || filter === label)
+  const q = search.toLowerCase().trim()
+  const entries = Object.entries(lists)
+    .filter(([label]) => filter === 'All' || filter === label)
     .flatMap(([status, items]) => items.map(event => ({ status, event })))
+    .filter(({ event }) =>
+      !q ||
+      (event.title || '').toLowerCase().includes(q) ||
+      (event.location || '').toLowerCase().includes(q) ||
+      (event.description || '').toLowerCase().includes(q)
+    )
 
   return (
     <section className="events-page">
@@ -211,7 +312,7 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
         <div className="events-intro">
           <time className="today-label" dateTime={todayKey}>{today.toLocaleDateString('en-GB', { weekday: 'long', day: 'numeric', month: 'long' })}</time>
           <h1>Club <em>events.</em></h1>
-          <p>Find your next campus gathering, or bring people together for one of your own.</p>
+          <p>Find your next campus gathering, download calendar invites, or bring people together for one of your own.</p>
           <div className="board-actions">
             <button className="button" type="button" onClick={() => setEditor('create')}>+ Create event</button>
             <button
@@ -228,23 +329,57 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
           <button className="picture-action" type="button" onClick={() => setEditor('banner')}>Change background ↗</button>
         </div>
       </header>
-      {editor && <EventEditor key={editor} mode={editor} banner={banner} usedImages={usedImages} onSave={save} onClose={() => setEditor('')} />}
+      {editor && <EventEditor key={editor} mode={editor} banner={banner} usedImages={usedImages} canUpload={canManage && backendAvailable} onSave={save} onClose={() => setEditor('')} />}
       <p className="board-notice" role="status">{notice}</p>
+
       <section className="schedule-board" ref={boardRef} aria-label="Club schedule">
-        <div className="schedule-bar"><h2>Event board</h2>
-          <div className="board-filters" role="group" aria-label="Filter club events">
-            {['All', ...Object.keys(lists)].map(label => <button key={label} type="button" aria-pressed={filter === label} onClick={() => setFilter(label)}>
-              {label} <span>{label === 'All' ? scheduled.length : lists[label].length}</span>
-            </button>)}
+        <div className="schedule-bar">
+          <h2>Event board</h2>
+          <div className="flex flex-wrap items-center gap-2.5">
+            <input
+              type="search"
+              aria-label="Search events"
+              placeholder="Search title or location..."
+              value={search}
+              onChange={e => setSearch(e.target.value)}
+              className="filter-search"
+            />
+            <div className="board-filters" role="group" aria-label="Filter club events">
+              {['All', ...Object.keys(lists)].map(label => (
+                <button key={label} type="button" aria-pressed={filter === label} onClick={() => setFilter(label)}>
+                  {label} <span>{label === 'All' ? scheduled.length : lists[label].length}</span>
+                </button>
+              ))}
+            </div>
           </div>
         </div>
-        {entries.length ? <div className="event-tiles">{entries.map(({ event, status }) => <EventCard key={event.id} event={event} status={status} highlighted={highlightEventId === event.id} />)}</div>
-          : <div className="empty-board"><div className="ticket-art" aria-hidden="true"><i /><i /></div><div>
-            <h3>{filter === 'All' ? 'Plan the first event' : { 'Live now': 'No event is live right now', Upcoming: 'No upcoming events yet', Past: 'No past events yet' }[filter]}</h3>
-            <p>{filter === 'All' ? 'Pick a date, add a cover and invite the club.' : 'Create an event or browse the full board.'}</p></div>
-            <button type="button" onClick={() => setEditor('create')}>Create event <span aria-hidden="true">↗</span></button>
-          </div>}
+
+        {entries.length ? (
+          <div className="event-tiles">
+            {entries.map(({ event, status }) => (
+              <EventCard
+                key={event.id}
+                event={event}
+                status={status}
+                highlighted={highlightEventId === event.id}
+                onInspect={inspectEvent}
+              />
+            ))}
+          </div>
+        ) : (
+          <div className="empty-board">
+            <div className="ticket-art" aria-hidden="true"><i /><i /></div>
+            <div>
+              <h3>{search ? 'No matching events found' : filter === 'All' ? 'Plan the first event' : { 'Live now': 'No event is live right now', Upcoming: 'No upcoming events yet', Past: 'No past events yet' }[filter]}</h3>
+              <p>{search ? 'Try clearing the search box or switching status filter.' : filter === 'All' ? 'Pick a date, add a cover and invite the club.' : 'Create an event or browse the full board.'}</p>
+            </div>
+            <button type="button" onClick={() => (search ? setSearch('') : setEditor('create'))}>
+              {search ? 'Clear search' : <>Create event <span aria-hidden="true">↗</span></>}
+            </button>
+          </div>
+        )}
       </section>
+
       <button type="button" className="calendar-toggle" aria-expanded={calendarOpen} aria-controls="event-calendar" onClick={() => setCalendarOpen(!calendarOpen)}>
         Monthly calendar <span aria-hidden="true">{calendarOpen ? '−' : '+'}</span>
       </button>
@@ -277,12 +412,152 @@ export default function Events({ events = [], banner = '', imageHistory = [], sa
             <h2>{selected ? readDate(selected).toLocaleDateString('en-GB', { day: 'numeric', month: 'long' }) : 'Month at a glance'}</h2>
             {selected && <button type="button" onClick={() => setSelected('')}>Show month</button>}
           </div>
-          {agenda.map(event => <EventCard key={event.id} event={event} highlighted={highlightEventId === event.id} />)}
+          {agenda.map(event => <EventCard key={event.id} event={event} highlighted={highlightEventId === event.id} onInspect={event.source ? undefined : inspectEvent} />)}
           {!agenda.length && <p>No dates listed for {monthLabel}.</p>}
           {!events.length && <p className="club-notice">Club events will appear here when announced.</p>}
         </section>
       </div>
-      {undated.length > 0 && <section className="agenda-panel"><h2>Dates to be confirmed</h2><div className="event-tiles">{undated.map(event => <EventCard key={event.id} event={event} status="Date pending" highlighted={highlightEventId === event.id} />)}</div></section>}
+      {undated.length > 0 && <section className="agenda-panel"><h2>Dates to be confirmed</h2><div className="event-tiles">{undated.map(event => <EventCard key={event.id} event={event} status="Date pending" highlighted={highlightEventId === event.id} onInspect={inspectEvent} />)}</div></section>}
+
+      {/* Event Detail & Interconnected Media Modal */}
+      {detailModal && (
+        <div
+          role="dialog"
+          aria-modal="true"
+          aria-label={`Event details: ${detailModal.event.title}`}
+          className="fixed inset-0 z-50 flex items-center justify-center p-4"
+          style={{ backgroundColor: 'rgba(15, 22, 18, 0.78)' }}
+          onClick={e => {
+            if (e.target === e.currentTarget) setDetailModal(null)
+          }}
+        >
+          <div className="max-w-2xl w-full max-h-[88vh] overflow-y-auto rounded-2xl p-6 sm:p-8 relative shadow-2xl page-enter" style={{ backgroundColor: IVORY }}>
+            <button
+              type="button"
+              onClick={() => setDetailModal(null)}
+              className="absolute top-4 right-4 w-8 h-8 rounded-full flex items-center justify-center border border-stone-300 cursor-pointer bg-white"
+              aria-label="Close event details"
+            >
+              ✕
+            </button>
+
+            {detailModal.event.cover && (
+              <img
+                src={detailModal.event.cover}
+                alt={detailModal.event.title}
+                className="w-full h-48 object-cover rounded-xl mb-4 border border-stone-200"
+              />
+            )}
+
+            <div className="flex flex-wrap gap-2 mb-2">
+              {detailModal.event.date && <span className="year-badge">{detailModal.event.date}</span>}
+              {detailModal.event.location && <span className="cat-badge">📍 {detailModal.event.location}</span>}
+            </div>
+
+            <h3 className="text-2xl sm:text-3xl mb-2" style={{ fontFamily: headingFont, color: FOREST }}>
+              {detailModal.event.title}
+            </h3>
+
+            {detailModal.event.description && (
+              <p className="text-sm leading-relaxed mb-4" style={{ color: '#474236' }}>
+                {detailModal.event.description}
+              </p>
+            )}
+
+            <div className="flex flex-wrap gap-2 mb-6">
+              {detailModal.event.date && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (downloadEventIcs(detailModal.event)) showToast('Downloaded calendar file (.ics)')
+                  }}
+                  className="px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: FOREST, color: IVORY }}
+                >
+                  ⬇ Add to Calendar (.ics)
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => {
+                  const id = detailModal.event.id
+                  setDetailModal(null)
+                  navigateTo('gallery', { event: id })
+                }}
+                className="px-4 py-1.5 rounded-full text-xs font-semibold border cursor-pointer"
+                style={{ borderColor: OLIVE, color: FOREST }}
+              >
+                Open Event in Gallery ↗
+              </button>
+              <button
+                type="button"
+                onClick={() => {
+                  const id = detailModal.event.id
+                  setDetailModal(null)
+                  navigateTo('achievements', { event: id })
+                }}
+                className="px-4 py-1.5 rounded-full text-xs font-semibold border cursor-pointer"
+                style={{ borderColor: GOLD, color: '#6b4d1b' }}
+              >
+                Open Event Achievements ↗
+              </button>
+            </div>
+
+            {detailLoading && <p className="text-xs mb-3" style={{ color: OLIVE }}>Loading interconnected records…</p>}
+
+            {/* Linked Gallery Photos */}
+            {detailModal.gallery?.photos?.length > 0 && (
+              <div className="mb-5">
+                <h4 className="text-sm font-bold uppercase tracking-wider mb-2" style={{ color: FOREST }}>
+                  Linked Photos ({detailModal.gallery.photos.length})
+                </h4>
+                <div className="grid grid-cols-3 sm:grid-cols-4 gap-2">
+                  {detailModal.gallery.photos.slice(0, 8).map(p => (
+                    <button
+                      key={p.id}
+                      type="button"
+                      onClick={() => {
+                        setDetailModal(null)
+                        navigateTo('gallery', { photo: p.id })
+                      }}
+                      className="aspect-square rounded-lg overflow-hidden border border-stone-200 p-0 cursor-pointer"
+                    >
+                      <img src={p.url} alt={p.caption || 'Event photo'} className="w-full h-full object-cover" />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            )}
+
+            {/* Linked Achievements */}
+            {(detailModal.achievements?.awards?.length > 0 ||
+              detailModal.achievements?.timeline?.length > 0 ||
+              detailModal.achievements?.stories?.length > 0) && (
+              <div className="pt-4 border-t border-stone-300 space-y-2">
+                <h4 className="text-sm font-bold uppercase tracking-wider" style={{ color: FOREST }}>
+                  Documented Outcomes
+                </h4>
+                {detailModal.achievements.awards.map(a => (
+                  <div key={a.id} className="p-2.5 rounded-lg bg-white border border-stone-200 text-xs">
+                    <strong>🏆 {a.title}</strong>
+                    {a.impactMetric && <span className="block mt-0.5" style={{ color: FOREST }}>{a.impactMetric}</span>}
+                  </div>
+                ))}
+                {detailModal.achievements.timeline.map(t => (
+                  <div key={t.id} className="p-2.5 rounded-lg bg-white border border-stone-200 text-xs">
+                    <strong>📅 {t.title}</strong>
+                  </div>
+                ))}
+                {detailModal.achievements.stories.map(s => (
+                  <div key={s.id} className="p-2.5 rounded-lg bg-white border border-stone-200 text-xs">
+                    <strong>📖 {s.title}</strong>
+                  </div>
+                ))}
+              </div>
+            )}
+          </div>
+        </div>
+      )}
     </section>
   )
 }

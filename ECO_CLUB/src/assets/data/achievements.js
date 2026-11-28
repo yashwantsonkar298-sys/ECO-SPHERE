@@ -23,6 +23,54 @@ export const achievementsStorage = {
   },
 }
 
+const localAchieveKey = 'eco-club.achievements.local.v1'
+const emptyLocalAchieve = {
+  awards: [],
+  certificates: [],
+  impactStats: [],
+  hallOfFame: [],
+  stories: [],
+  timeline: [],
+}
+
+/**
+ * Browser-local Achievements items added directly by visitors before backend publishing.
+ */
+export const localAchievementsStore = {
+  read() {
+    try {
+      const saved = JSON.parse(localStorage.getItem(localAchieveKey) || '{}')
+      return {
+        awards: Array.isArray(saved?.awards) ? saved.awards : [],
+        certificates: Array.isArray(saved?.certificates) ? saved.certificates : [],
+        impactStats: Array.isArray(saved?.impactStats) ? saved.impactStats : [],
+        hallOfFame: Array.isArray(saved?.hallOfFame) ? saved.hallOfFame : [],
+        stories: Array.isArray(saved?.stories) ? saved.stories : [],
+        timeline: Array.isArray(saved?.timeline) ? saved.timeline : [],
+      }
+    } catch {
+      return { ...emptyLocalAchieve }
+    }
+  },
+  write(data) {
+    localStorage.setItem(localAchieveKey, JSON.stringify(data))
+  },
+  add(kind, item) {
+    const current = localAchievementsStore.read()
+    const bucket = Array.isArray(current[kind]) ? current[kind] : []
+    const next = { ...current, [kind]: [{ ...item, localOnly: true }, ...bucket] }
+    localAchievementsStore.write(next)
+    return next
+  },
+  remove(kind, id) {
+    const current = localAchievementsStore.read()
+    const bucket = Array.isArray(current[kind]) ? current[kind] : []
+    const next = { ...current, [kind]: bucket.filter(entry => entry.id !== id) }
+    localAchievementsStore.write(next)
+    return next
+  },
+}
+
 export function generateId() {
   return 'achieve-' + crypto.randomUUID()
 }

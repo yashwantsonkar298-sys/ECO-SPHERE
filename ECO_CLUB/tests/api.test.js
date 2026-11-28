@@ -390,6 +390,23 @@ test('Full-stack API: auth RBAC, secure uploads, events-gallery-achievements int
     })
     assert.equal(storyRes.status, 201)
 
+    // Update club directory & social links settings (verifies URL sanitization)
+    const settingsRes = await apiReq(app, '/api/settings', {
+      method: 'PUT',
+      token: adminToken,
+      json: {
+        clubProfile: { vision: 'Campus green stewardship', email: 'eco@campus.edu', location: 'Botany Block' },
+        teamMembers: [{ id: 'tm-1', name: 'Dr. Meera Nair', role: 'Faculty Advisor', category: 'faculty' }],
+        socialLinks: [
+          { label: 'Instagram', url: 'https://instagram.com/ecoclub' },
+          { label: 'BadLink', url: 'javascript:alert(1)' },
+        ],
+      },
+    })
+    assert.equal(settingsRes.status, 200)
+    assert.equal(settingsRes.data.teamMembers.length, 1)
+    assert.equal(settingsRes.data.socialLinks.length, 1)
+
     // Verify interconnection counts on /api/events/:id
     const evDetail = await apiReq(app, `/api/events/${eventId}`)
     assert.equal(evDetail.status, 200)

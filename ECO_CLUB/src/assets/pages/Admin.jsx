@@ -13,10 +13,12 @@ const bodyFont = '"DM Sans", "Segoe UI", sans-serif'
 
 const safe = arr => (Array.isArray(arr) ? arr : [])
 
-function MediaUploadControl({ label, value, onChange, kind = 'image', accept = 'image/*', placeholder = 'https://... or drop/upload file' }) {
+function MediaUploadControl({ label, value, onChange, kind = 'image', accept = 'image/*', placeholder = 'https://... or drop/upload file', library = [] }) {
   const [uploading, setUploading] = useState(false)
   const [uploadErr, setUploadErr] = useState('')
   const [dragActive, setDragActive] = useState(false)
+
+  const matchingLibrary = library.filter(u => kind === 'any' || u.kind === kind || (kind === 'certificate' && (u.kind === 'certificate' || u.kind === 'image')))
 
   async function uploadSelectedFile(file) {
     if (!file) return
@@ -78,6 +80,24 @@ function MediaUploadControl({ label, value, onChange, kind = 'image', accept = '
           <input type="file" accept={accept} onChange={handleFileChange} disabled={uploading} className="hidden" />
         </label>
       </div>
+      {matchingLibrary.length > 0 && (
+        <select
+          aria-label={`Choose ${label} from uploaded library`}
+          value=""
+          onChange={e => {
+            if (e.target.value) onChange(e.target.value)
+          }}
+          className="w-full px-3 py-1.5 rounded-lg border text-xs bg-white"
+          style={{ borderColor: `${OLIVE}44`, color: FOREST }}
+        >
+          <option value="">Or pick from uploaded media library ({matchingLibrary.length})...</option>
+          {matchingLibrary.slice(0, 30).map(item => (
+            <option key={item.id} value={item.url}>
+              {item.originalName} ({(item.sizeBytes / 1024).toFixed(0)} KB)
+            </option>
+          ))}
+        </select>
+      )}
       {uploadErr && <p className="text-xs text-red-700" role="alert">{uploadErr}</p>}
       {value && !value.toLowerCase().endsWith('.pdf') && kind === 'image' && (
         <img src={value} alt="Preview" className="h-16 w-28 object-cover rounded border border-stone-300 mt-1" />
@@ -197,13 +217,36 @@ function FormModalCard({ title, onCancel, onSubmit, children, saving }) {
   )
 }
 
-function ItemRow({ thumb, title, meta, status, onTogglePublish, onEdit, onDelete, canPublish, canEdit, canDelete }) {
+function ItemRow({
+  thumb,
+  title,
+  meta,
+  status,
+  onTogglePublish,
+  onEdit,
+  onDelete,
+  onViewLive,
+  canPublish,
+  canEdit,
+  canDelete,
+  selected,
+  onSelectChange,
+}) {
   return (
     <div
       className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl border bg-white"
-      style={{ borderColor: '#e4ddd0' }}
+      style={{ borderColor: selected ? GOLD : '#e4ddd0', backgroundColor: selected ? '#fffcf4' : '#fff' }}
     >
       <div className="flex items-center gap-3 min-w-0 flex-1">
+        {onSelectChange && (
+          <input
+            type="checkbox"
+            checked={Boolean(selected)}
+            onChange={e => onSelectChange(e.target.checked)}
+            aria-label={`Select ${title}`}
+            className="w-4 h-4 accent-[#214E34] cursor-pointer flex-none"
+          />
+        )}
         {thumb && (
           <img src={thumb} alt="" className="w-12 h-12 rounded-lg object-cover flex-none border border-stone-200" />
         )}
@@ -217,6 +260,16 @@ function ItemRow({ thumb, title, meta, status, onTogglePublish, onEdit, onDelete
       </div>
 
       <div className="flex flex-wrap gap-2">
+        {onViewLive && (
+          <button
+            type="button"
+            onClick={onViewLive}
+            className="px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer"
+            style={{ borderColor: '#d5cdbd', color: '#474236' }}
+          >
+            View ↗
+          </button>
+        )}
         {canPublish && onTogglePublish && (
           <button
             type="button"
@@ -254,6 +307,9 @@ function ItemRow({ thumb, title, meta, status, onTogglePublish, onEdit, onDelete
 export default function Admin({
   events = [],
   banner = '',
+  team = [],
+  socialLinks = [],
+  clubProfile = {},
   galleryData,
   achieveData,
   currentUser = null,
@@ -280,13 +336,23 @@ export default function Admin({
   const [showForm, setShowForm] = useState(false)
   const [form, setForm] = useState({})
 
-  // Banner & users & uploads
+  // Banner, club directory & settings, users, uploads, search, bulk selection
   const [bannerDraft, setBannerDraft] = useState(null)
   const bannerInput = bannerDraft ?? (banner || '')
+  const [profileDraft, setProfileDraft] = useState(null)
+  const activeProfile = profileDraft ?? { vision: '', mission: '', email: '', location: '', ...(clubProfile || {}) }
+  const [teamDraft, setTeamDraft] = useState(null)
+  const activeTeam = teamDraft ?? safe(team)
+  const [linksDraft, setLinksDraft] = useState(null)
+  const activeLinks = linksDraft ?? safe(socialLinks)
+  const [newMember, setNewMember] = useState({ name: '', role: '', category: 'student', bio: '' })
+  const [newLink, setNewLink] = useState({ label: '', url: '' })
+
   const [users, setUsers] = useState([])
   const [uploads, setUploads] = useState([])
   const [listSearch, setListSearch] = useState('')
   const [listStatus, setListStatus] = useState('all')
+  const [selectedIds, setSelectedIds] = useState([])
   const [confirmState, setConfirmState] = useState(null)
 
   useEffect(() => {
@@ -304,10 +370,11 @@ export default function Admin({
       if (route !== 'admin') return
       const t = params.get('tab')
       const sub = params.get('subtab')
-      if (t && ['overview', 'events', 'gallery', 'achievements', 'uploads', 'users'].includes(t)) {
+      if (t && ['overview', 'events', 'gallery', 'achievements', 'directory', 'uploads', 'users'].includes(t)) {
         setTab(t)
         setShowForm(false)
         setEditingItem(null)
+        setSelectedIds([])
       }
       if (sub) {
         if (t === 'gallery') setGallerySub(sub)
@@ -325,7 +392,7 @@ export default function Admin({
 
   useEffect(() => {
     if (!currentUser) return
-    if (tab === 'uploads') {
+    if (tab === 'uploads' || tab === 'events' || tab === 'gallery' || tab === 'achievements') {
       api.listUploads().then(res => setUploads(res.uploads || [])).catch(() => {})
     }
     if (tab === 'users' && isAdmin) {
@@ -436,15 +503,15 @@ export default function Admin({
     return (
       <div className="module-page" style={{ backgroundColor: IVORY, fontFamily: bodyFont, minHeight: '100%' }}>
         <header className="module-hero">
-          <div className="max-w-2xl mx-auto relative z-10">
-            <p className="text-xs uppercase tracking-[0.2em] font-semibold mb-2" style={{ color: GOLD }}>
-              Role-Based Control Center
+          <div className="shell max-w-2xl mx-auto text-left sm:text-center relative z-10">
+            <p className="module-hero-eyebrow sm:justify-center">Role-Based Control Center</p>
+            <h1>
+              Eco Club <em>Admin.</em>
+            </h1>
+            <p className="hero-sub sm:mx-auto">
+              Securely manage Events, Gallery media, Achievements, Club Directory, and certificate download permissions.
             </p>
-            <h1>Eco Club Admin</h1>
-            <p className="hero-sub mx-auto">
-              Securely manage Events, Gallery media, Achievements, and certificate download permissions.
-            </p>
-            <span className="gold-line" aria-hidden="true" />
+            <span className="gold-line sm:mx-auto" aria-hidden="true" />
           </div>
         </header>
 
@@ -576,39 +643,66 @@ export default function Admin({
     { key: 'events', label: `Events (${events.length})` },
     { key: 'gallery', label: `Gallery (${photos.length})` },
     { key: 'achievements', label: `Achievements (${awards.length})` },
+    ...(canManage ? [{ key: 'directory', label: 'Club & Directory' }] : []),
     { key: 'uploads', label: 'Media Uploads' },
     ...(isAdmin ? [{ key: 'users', label: 'Users & Roles' }] : []),
   ]
 
+  function toggleSelection(id, checked) {
+    setSelectedIds(prev => (checked ? [...new Set([...prev, id])] : prev.filter(item => item !== id)))
+  }
+
+  function handleExportSnapshot() {
+    const snapshot = {
+      exportedAt: new Date().toISOString(),
+      clubProfile,
+      team,
+      socialLinks,
+      events,
+      gallery: galleryData,
+      achievements: achieveData,
+    }
+    const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' })
+    const url = URL.createObjectURL(blob)
+    const link = document.createElement('a')
+    link.href = url
+    link.download = `eco-club-backup-${new Date().toISOString().slice(0, 10)}.json`
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    URL.revokeObjectURL(url)
+    showToast('Exported Eco Club JSON snapshot.')
+  }
+
   return (
     <div className="module-page" style={{ backgroundColor: IVORY, fontFamily: bodyFont, minHeight: '100%' }}>
-      <header className="module-hero" style={{ minHeight: '15rem', paddingBlock: '2.5rem' }}>
-        <div className="max-w-5xl mx-auto w-full flex flex-wrap items-center justify-between gap-4 text-left relative z-10">
+      <header className="module-hero" style={{ paddingBlock: '2rem' }}>
+        <div className="shell max-w-5xl mx-auto w-full flex flex-wrap items-center justify-between gap-4 text-left relative z-10">
           <div>
-            <p className="text-xs uppercase tracking-[0.2em] font-semibold mb-1" style={{ color: GOLD }}>
-              Eco Club Management Workspace
-            </p>
-            <h1 style={{ fontSize: 'clamp(2.1rem, 4.5vw, 3.2rem)', marginBottom: '0.25rem' }}>Admin Dashboard</h1>
-            <p className="text-sm text-white/80">
-              Signed in as <strong>{currentUser.name}</strong> ({currentUser.email}) · Role:{' '}
-              <span className="uppercase font-bold" style={{ color: GOLD }}>{currentUser.role}</span>
+            <p className="module-hero-eyebrow mb-2">Eco Club Management Workspace</p>
+            <h1 style={{ fontSize: 'clamp(2.1rem, 4.5vw, 3.2rem)', marginBottom: '0.35rem' }}>
+              Admin <em>Dashboard.</em>
+            </h1>
+            <p className="text-sm" style={{ color: '#565045' }}>
+              Signed in as <strong style={{ color: FOREST }}>{currentUser.name}</strong> ({currentUser.email}) · Role:{' '}
+              <span className="uppercase font-bold" style={{ color: '#8f6b2f' }}>{currentUser.role}</span>
             </p>
           </div>
           <div className="flex flex-wrap gap-2">
-            <button type="button" onClick={() => navigateTo('events')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white/15 text-white cursor-pointer">
+            <button type="button" onClick={() => navigateTo('events')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold border bg-[#fffdf8] cursor-pointer" style={{ borderColor: '#cfc6b4', color: FOREST }}>
               Events ↗
             </button>
-            <button type="button" onClick={() => navigateTo('gallery')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white/15 text-white cursor-pointer">
+            <button type="button" onClick={() => navigateTo('gallery')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold border bg-[#fffdf8] cursor-pointer" style={{ borderColor: '#cfc6b4', color: FOREST }}>
               Gallery ↗
             </button>
-            <button type="button" onClick={() => navigateTo('achievements')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold bg-white/15 text-white cursor-pointer">
+            <button type="button" onClick={() => navigateTo('achievements')} className="px-3.5 py-1.5 rounded-full text-xs font-semibold border bg-[#fffdf8] cursor-pointer" style={{ borderColor: '#cfc6b4', color: FOREST }}>
               Achievements ↗
             </button>
             <button
               type="button"
               onClick={handleLogout}
               className="px-4 py-1.5 rounded-full text-xs font-semibold cursor-pointer"
-              style={{ backgroundColor: GOLD, color: '#1b271e' }}
+              style={{ backgroundColor: FOREST, color: IVORY }}
             >
               Sign Out
             </button>
@@ -627,6 +721,7 @@ export default function Admin({
                 setTab(t.key)
                 setListSearch('')
                 setListStatus('all')
+                setSelectedIds([])
                 resetForm()
               }}
               className={`admin-tab ${tab === t.key ? 'active' : ''}`}
@@ -694,9 +789,19 @@ export default function Admin({
                         {pubCount} published · {draftCount} pending review across all modules
                       </p>
                     </div>
-                    <span className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: `${FOREST}16`, color: FOREST }}>
-                      {totalCount > 0 ? `${pct}% Published` : 'Ready for Content'}
-                    </span>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <span className="px-3 py-1 rounded-full text-xs font-bold" style={{ backgroundColor: `${FOREST}16`, color: FOREST }}>
+                        {totalCount > 0 ? `${pct}% Published` : 'Ready for Content'}
+                      </span>
+                      <button
+                        type="button"
+                        onClick={handleExportSnapshot}
+                        className="px-3 py-1 rounded-full text-xs font-semibold border cursor-pointer"
+                        style={{ borderColor: OLIVE, color: FOREST }}
+                      >
+                        ⬇ Export JSON Backup
+                      </button>
+                    </div>
                   </div>
                   <div className="h-2.5 rounded-full overflow-hidden" style={{ backgroundColor: '#ebe5d7' }} aria-hidden="true">
                     <div
@@ -850,7 +955,7 @@ export default function Admin({
                     />
                   </label>
                   <div className="sm:col-span-2">
-                    <MediaUploadControl label="Cover Image" value={form.cover} onChange={v => setForm(f => ({ ...f, cover: v }))} />
+                    <MediaUploadControl label="Cover Image" value={form.cover} onChange={v => setForm(f => ({ ...f, cover: v }))} library={uploads} />
                   </div>
                   <label className="sm:col-span-2 block">
                     <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Description</span>
@@ -880,9 +985,42 @@ export default function Admin({
 
             {(() => {
               const filtered = filterAdminItems(events, listSearch, listStatus)
+              const activeSelected = selectedIds.filter(id => filtered.some(ev => ev.id === id))
               return (
                 <>
                   <AdminListToolbar query={listSearch} onQueryChange={setListSearch} statusFilter={listStatus} onStatusChange={setListStatus} total={events.length} shown={filtered.length} />
+                  {canManage && filtered.length > 0 && (
+                    <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-3 py-2 rounded-xl border bg-white" style={{ borderColor: '#e4ddd0' }}>
+                      <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer" style={{ color: FOREST }}>
+                        <input
+                          type="checkbox"
+                          className="w-4 h-4 accent-[#214E34]"
+                          checked={activeSelected.length === filtered.length && filtered.length > 0}
+                          onChange={e => setSelectedIds(e.target.checked ? filtered.map(ev => ev.id) : [])}
+                        />
+                        Select all shown ({activeSelected.length})
+                      </label>
+                      {activeSelected.length > 0 && (
+                        <div className="flex flex-wrap gap-2">
+                          <button
+                            type="button"
+                            onClick={() => runAction(async () => { await Promise.all(activeSelected.map(id => api.toggleEventPublish(id, 'published'))); setSelectedIds([]) }, `Published ${activeSelected.length} event(s).`)}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer"
+                            style={{ borderColor: FOREST, color: FOREST }}
+                          >
+                            Publish Selected
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => askConfirm(`Delete ${activeSelected.length} selected event(s)?`, () => runAction(async () => { await Promise.all(activeSelected.map(id => api.deleteEvent(id))); setSelectedIds([]) }, `Deleted ${activeSelected.length} event(s).`))}
+                            className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-red-300 text-red-700 cursor-pointer"
+                          >
+                            Delete Selected
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  )}
                   <div className="space-y-3">
                     {filtered.map(ev => (
                       <ItemRow
@@ -894,6 +1032,9 @@ export default function Admin({
                         canPublish={canManage}
                         canEdit={canManage}
                         canDelete={canManage}
+                        selected={canManage ? activeSelected.includes(ev.id) : undefined}
+                        onSelectChange={canManage ? checked => toggleSelection(ev.id, checked) : undefined}
+                        onViewLive={() => navigateTo('events', { event: ev.id })}
                         onTogglePublish={() => runAction(() => api.toggleEventPublish(ev.id), 'Event visibility updated.')}
                         onEdit={() => startEdit(ev)}
                         onDelete={() => askConfirm(`Delete event "${ev.title}"?`, () => runAction(() => api.deleteEvent(ev.id), 'Event deleted.'))}
@@ -961,7 +1102,7 @@ export default function Admin({
                   >
                     <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
                       <div className="sm:col-span-2">
-                        <MediaUploadControl label="Photo File or URL *" value={form.url} onChange={v => setForm(f => ({ ...f, url: v }))} />
+                        <MediaUploadControl label="Photo File or URL *" value={form.url} onChange={v => setForm(f => ({ ...f, url: v }))} library={uploads} />
                       </div>
                       <label className="block">
                         <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Caption</span>
@@ -1010,9 +1151,50 @@ export default function Admin({
 
                 {(() => {
                   const filtered = filterAdminItems(photos, listSearch, listStatus)
+                  const activeSelected = selectedIds.filter(id => filtered.some(p => p.id === id))
                   return (
                     <>
                       <AdminListToolbar query={listSearch} onQueryChange={setListSearch} statusFilter={listStatus} onStatusChange={setListStatus} total={photos.length} shown={filtered.length} />
+                      {canManage && filtered.length > 0 && (
+                        <div className="flex flex-wrap items-center justify-between gap-2 mb-3 px-3 py-2 rounded-xl border bg-white" style={{ borderColor: '#e4ddd0' }}>
+                          <label className="flex items-center gap-2 text-xs font-semibold cursor-pointer" style={{ color: FOREST }}>
+                            <input
+                              type="checkbox"
+                              className="w-4 h-4 accent-[#214E34]"
+                              checked={activeSelected.length === filtered.length && filtered.length > 0}
+                              onChange={e => setSelectedIds(e.target.checked ? filtered.map(p => p.id) : [])}
+                            />
+                            Select all shown ({activeSelected.length})
+                          </label>
+                          {activeSelected.length > 0 && (
+                            <div className="flex flex-wrap gap-2">
+                              <button
+                                type="button"
+                                onClick={() => runAction(async () => { await Promise.all(activeSelected.map(id => api.togglePhotoPublish(id, 'published'))); setSelectedIds([]) }, `Published ${activeSelected.length} photo(s).`)}
+                                className="px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer"
+                                style={{ borderColor: FOREST, color: FOREST }}
+                              >
+                                Publish Selected
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => runAction(async () => { await Promise.all(activeSelected.map(id => api.togglePhotoPublish(id, 'draft'))); setSelectedIds([]) }, `Moved ${activeSelected.length} photo(s) to draft.`)}
+                                className="px-2.5 py-1 rounded-lg text-xs font-semibold border cursor-pointer"
+                                style={{ borderColor: GOLD, color: '#6d5426' }}
+                              >
+                                Set Draft
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => askConfirm(`Delete ${activeSelected.length} selected photo(s)?`, () => runAction(async () => { await Promise.all(activeSelected.map(id => api.deletePhoto(id))); setSelectedIds([]) }, `Deleted ${activeSelected.length} photo(s).`))}
+                                className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-red-300 text-red-700 cursor-pointer"
+                              >
+                                Delete Selected
+                              </button>
+                            </div>
+                          )}
+                        </div>
+                      )}
                       <div className="space-y-3">
                         {filtered.map(p => (
                           <ItemRow
@@ -1024,6 +1206,9 @@ export default function Admin({
                             canPublish={canManage}
                             canEdit={canManage}
                             canDelete={canManage}
+                            selected={canManage ? activeSelected.includes(p.id) : undefined}
+                            onSelectChange={canManage ? checked => toggleSelection(p.id, checked) : undefined}
+                            onViewLive={() => navigateTo('gallery', { photo: p.id })}
                             onTogglePublish={() => runAction(() => api.togglePhotoPublish(p.id), 'Photo status updated.')}
                             onEdit={() => startEdit(p, item => ({ ...item, tags: (item.tags || []).join(', ') }))}
                             onDelete={() => askConfirm('Delete this photo permanently?', () => runAction(() => api.deletePhoto(p.id), 'Photo deleted.'))}
@@ -1906,6 +2091,215 @@ export default function Admin({
                 })()}
               </div>
             )}
+          </div>
+        )}
+
+        {/* ═══════ TAB: CLUB & DIRECTORY (EDITOR / ADMIN) ═══════ */}
+        {tab === 'directory' && canManage && (
+          <div className="space-y-6">
+            <div className="p-6 rounded-2xl border bg-white space-y-4" style={{ borderColor: '#e4ddd0' }}>
+              <h2 className="text-xl" style={{ fontFamily: headingFont, color: FOREST }}>Club Profile &amp; Contact</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+                <label className="block">
+                  <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Contact Email</span>
+                  <input
+                    type="email"
+                    value={activeProfile.email || ''}
+                    onChange={e => setProfileDraft({ ...activeProfile, email: e.target.value })}
+                    placeholder="ecoclub@campus.edu"
+                    className="w-full px-3 py-2 rounded-lg border text-sm bg-white"
+                    style={{ borderColor: `${OLIVE}66` }}
+                  />
+                </label>
+                <label className="block">
+                  <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Campus Location / Room</span>
+                  <input
+                    value={activeProfile.location || ''}
+                    onChange={e => setProfileDraft({ ...activeProfile, location: e.target.value })}
+                    placeholder="e.g. Science Block Room 204"
+                    className="w-full px-3 py-2 rounded-lg border text-sm bg-white"
+                    style={{ borderColor: `${OLIVE}66` }}
+                  />
+                </label>
+                <label className="sm:col-span-2 block">
+                  <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Hero Vision Statement</span>
+                  <textarea
+                    rows={2}
+                    value={activeProfile.vision || ''}
+                    onChange={e => setProfileDraft({ ...activeProfile, vision: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border text-sm bg-white"
+                    style={{ borderColor: `${OLIVE}66` }}
+                  />
+                </label>
+                <label className="sm:col-span-2 block">
+                  <span className="text-xs font-semibold block mb-1" style={{ color: FOREST }}>Additional Mission Note</span>
+                  <textarea
+                    rows={2}
+                    value={activeProfile.mission || ''}
+                    onChange={e => setProfileDraft({ ...activeProfile, mission: e.target.value })}
+                    className="w-full px-3 py-2 rounded-lg border text-sm bg-white"
+                    style={{ borderColor: `${OLIVE}66` }}
+                  />
+                </label>
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => runAction(async () => { await api.updateSettings({ clubProfile: activeProfile }); setProfileDraft(null) }, 'Club profile saved.')}
+                className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: FOREST, color: IVORY }}
+              >
+                Save Club Profile
+              </button>
+            </div>
+
+            <div className="p-6 rounded-2xl border bg-white space-y-4" style={{ borderColor: '#e4ddd0' }}>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <h2 className="text-xl" style={{ fontFamily: headingFont, color: FOREST }}>
+                  Faculty &amp; Student Directory ({activeTeam.length})
+                </h2>
+                <button
+                  type="button"
+                  onClick={() => navigateTo('about')}
+                  className="text-xs font-semibold underline cursor-pointer"
+                  style={{ color: FOREST }}
+                >
+                  View About Page ↗
+                </button>
+              </div>
+              <div className="grid grid-cols-1 sm:grid-cols-4 gap-3 p-4 rounded-xl border" style={{ backgroundColor: IVORY, borderColor: '#e4ddd0' }}>
+                <input
+                  placeholder="Member name *"
+                  value={newMember.name}
+                  onChange={e => setNewMember(m => ({ ...m, name: e.target.value }))}
+                  className="px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                />
+                <input
+                  placeholder="Role (e.g. Faculty Advisor)"
+                  value={newMember.role}
+                  onChange={e => setNewMember(m => ({ ...m, role: e.target.value }))}
+                  className="px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                />
+                <select
+                  value={newMember.category}
+                  onChange={e => setNewMember(m => ({ ...m, category: e.target.value }))}
+                  className="px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                >
+                  <option value="faculty">Faculty</option>
+                  <option value="coordinator">Coordinator</option>
+                  <option value="student">Student Lead</option>
+                </select>
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newMember.name.trim()) return
+                    const updated = [...activeTeam, { ...newMember, id: 'member-' + crypto.randomUUID() }]
+                    setTeamDraft(updated)
+                    setNewMember({ name: '', role: '', category: 'student', bio: '' })
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: FOREST, color: IVORY }}
+                >
+                  + Add Member
+                </button>
+                <input
+                  placeholder="Short bio or department note (optional)"
+                  value={newMember.bio}
+                  onChange={e => setNewMember(m => ({ ...m, bio: e.target.value }))}
+                  className="sm:col-span-4 px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                />
+              </div>
+
+              <div className="space-y-2">
+                {activeTeam.map(m => (
+                  <div key={m.id} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border" style={{ borderColor: '#e4ddd0' }}>
+                    <div>
+                      <strong className="text-sm" style={{ color: FOREST }}>{m.name}</strong>{' '}
+                      <span className="cat-badge ml-1">{m.category || 'member'}</span>
+                      <p className="text-xs" style={{ color: '#5f5a4f' }}>{m.role}{m.bio ? ` — ${m.bio}` : ''}</p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setTeamDraft(activeTeam.filter(item => item.id !== m.id))}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-red-300 text-red-700 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => runAction(async () => { await api.updateSettings({ teamMembers: activeTeam }); setTeamDraft(null) }, 'Club directory updated.')}
+                className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: FOREST, color: IVORY }}
+              >
+                Save Directory Changes
+              </button>
+            </div>
+
+            <div className="p-6 rounded-2xl border bg-white space-y-4" style={{ borderColor: '#e4ddd0' }}>
+              <h2 className="text-xl" style={{ fontFamily: headingFont, color: FOREST }}>Footer Social &amp; External Links</h2>
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-3 p-4 rounded-xl border" style={{ backgroundColor: IVORY, borderColor: '#e4ddd0' }}>
+                <input
+                  placeholder="Label (e.g. Instagram)"
+                  value={newLink.label}
+                  onChange={e => setNewLink(l => ({ ...l, label: e.target.value }))}
+                  className="px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                />
+                <input
+                  placeholder="https://... or mailto:..."
+                  value={newLink.url}
+                  onChange={e => setNewLink(l => ({ ...l, url: e.target.value }))}
+                  className="px-3 py-2 rounded-lg border text-sm bg-white"
+                  style={{ borderColor: `${OLIVE}66` }}
+                />
+                <button
+                  type="button"
+                  onClick={() => {
+                    if (!newLink.label.trim() || !newLink.url.trim()) return
+                    setLinksDraft([...activeLinks, { label: newLink.label.trim(), url: newLink.url.trim() }])
+                    setNewLink({ label: '', url: '' })
+                  }}
+                  className="px-4 py-2 rounded-lg text-xs font-semibold cursor-pointer"
+                  style={{ backgroundColor: FOREST, color: IVORY }}
+                >
+                  + Add Link
+                </button>
+              </div>
+              <div className="space-y-2">
+                {activeLinks.map((lnk, idx) => (
+                  <div key={`${lnk.label}-${idx}`} className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl border" style={{ borderColor: '#e4ddd0' }}>
+                    <div className="text-xs">
+                      <strong className="text-sm mr-2" style={{ color: FOREST }}>{lnk.label}</strong>
+                      <span style={{ color: '#5f5a4f' }}>{lnk.url}</span>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setLinksDraft(activeLinks.filter((_, i) => i !== idx))}
+                      className="px-2.5 py-1 rounded-lg text-xs font-semibold border border-red-300 text-red-700 cursor-pointer"
+                    >
+                      Remove
+                    </button>
+                  </div>
+                ))}
+              </div>
+              <button
+                type="button"
+                disabled={saving}
+                onClick={() => runAction(async () => { await api.updateSettings({ socialLinks: activeLinks }); setLinksDraft(null) }, 'Footer links updated.')}
+                className="px-5 py-2 rounded-full text-xs font-semibold cursor-pointer"
+                style={{ backgroundColor: FOREST, color: IVORY }}
+              >
+                Save Footer Links
+              </button>
+            </div>
           </div>
         )}
 

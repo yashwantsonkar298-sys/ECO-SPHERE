@@ -1,26 +1,57 @@
 // Gallery data utilities and local fallback storage.
 
 const storageKey = 'eco-club.gallery.v1'
+const localAdditionsKey = 'eco-club.gallery.local.v1'
 
 const emptyGallery = { photos: [], albums: [], videos: [], beforeAfter: [], featured: [] }
+
+function normalizeGalleryShape(saved) {
+  return {
+    photos: Array.isArray(saved?.photos) ? saved.photos : [],
+    albums: Array.isArray(saved?.albums) ? saved.albums : [],
+    videos: Array.isArray(saved?.videos) ? saved.videos : [],
+    beforeAfter: Array.isArray(saved?.beforeAfter) ? saved.beforeAfter : [],
+    featured: Array.isArray(saved?.featured) ? saved.featured : [],
+  }
+}
 
 export const galleryStorage = {
   read() {
     try {
-      const saved = JSON.parse(localStorage.getItem(storageKey) || '{}')
-      return {
-        photos: Array.isArray(saved?.photos) ? saved.photos : [],
-        albums: Array.isArray(saved?.albums) ? saved.albums : [],
-        videos: Array.isArray(saved?.videos) ? saved.videos : [],
-        beforeAfter: Array.isArray(saved?.beforeAfter) ? saved.beforeAfter : [],
-        featured: Array.isArray(saved?.featured) ? saved.featured : [],
-      }
+      return normalizeGalleryShape(JSON.parse(localStorage.getItem(storageKey) || '{}'))
     } catch {
       return { ...emptyGallery }
     }
   },
   write(data) {
     localStorage.setItem(storageKey, JSON.stringify(data))
+  },
+}
+
+export const localGalleryStore = {
+  read() {
+    try {
+      return normalizeGalleryShape(JSON.parse(localStorage.getItem(localAdditionsKey) || '{}'))
+    } catch {
+      return { ...emptyGallery }
+    }
+  },
+  write(data) {
+    localStorage.setItem(localAdditionsKey, JSON.stringify(normalizeGalleryShape(data)))
+  },
+  add(kind, item) {
+    const current = this.read()
+    const list = Array.isArray(current[kind]) ? current[kind] : []
+    const next = { ...current, [kind]: [{ ...item, localOnly: true }, ...list] }
+    this.write(next)
+    return next
+  },
+  remove(kind, id) {
+    const current = this.read()
+    const list = Array.isArray(current[kind]) ? current[kind] : []
+    const next = { ...current, [kind]: list.filter(i => i.id !== id) }
+    this.write(next)
+    return next
   },
 }
 

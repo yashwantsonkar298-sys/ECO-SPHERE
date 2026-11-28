@@ -1,7 +1,8 @@
-import { lazy, Suspense, useCallback, useEffect, useState } from 'react'
+import { lazy, Suspense, useCallback, useEffect, useMemo, useState } from 'react'
 import Navbar from './assets/components/Navbar'
 import Footer from './assets/components/Footer'
 import ToastHost from './assets/components/ToastHost'
+import CommandPalette from './assets/components/CommandPalette'
 import Home from './assets/pages/Home'
 import About from './assets/pages/About'
 import Events from './assets/pages/Events'
@@ -10,8 +11,8 @@ import Achievement from './assets/pages/Achievement'
 import { api, getHashParts } from './assets/data/api'
 import { events, achievements, readClubBoard, writeClubBoard } from './assets/data/events'
 import { team, socialLinks } from './assets/data/team'
-import { galleryStorage } from './assets/data/gallery'
-import { achievementsStorage } from './assets/data/achievements'
+import { galleryStorage, localGalleryStore } from './assets/data/gallery'
+import { achievementsStorage, localAchievementsStore } from './assets/data/achievements'
 import './App.css'
 
 const Admin = lazy(() => import('./assets/pages/Admin'))
@@ -23,6 +24,18 @@ const localData = { events, achievements, team, socialLinks }
 function currentPage() {
   const { route } = getHashParts()
   return names.find(name => name.toLowerCase() === route) || 'Home'
+}
+
+function mergeById(primary = [], secondary = []) {
+  const seen = new Set()
+  const out = []
+  for (const item of [...primary, ...secondary]) {
+    if (!item) continue
+    if (item.id && seen.has(item.id)) continue
+    if (item.id) seen.add(item.id)
+    out.push(item)
+  }
+  return out
 }
 
 function AdminLoadingFallback() {
@@ -41,6 +54,7 @@ function AdminLoadingFallback() {
 export default function App() {
   const [page, setPage] = useState(currentPage)
   const [showScrollTop, setShowScrollTop] = useState(false)
+  const [searchOpen, setSearchOpen] = useState(false)
   const [data, setData] = useState(localData)
   const [loadError, setLoadError] = useState(false)
   const [board, setBoard] = useState(() => {
@@ -56,13 +70,42 @@ export default function App() {
   const [dbEvents, setDbEvents] = useState([])
   const [dbBanner, setDbBanner] = useState('')
   const [dbImageHistory, setDbImageHistory] = useState([])
+  const [dbClubProfile, setDbClubProfile] = useState({})
+  const [dbTeamMembers, setDbTeamMembers] = useState([])
+  const [dbSocialLinks, setDbSocialLinks] = useState([])
   const [galleryData, setGalleryData] = useState(() => galleryStorage.read())
+  const [localGallery, setLocalGallery] = useState(() => localGalleryStore.read())
+  const [sessionVideos, setSessionVideos] = useState([])
   const [achieveData, setAchieveData] = useState(() => achievementsStorage.read())
+  const [localAchievements, setLocalAchievements] = useState(() => localAchievementsStore.read())
 
   function saveBoard(update) {
     const updated = update(readClubBoard())
     writeClubBoard(updated)
     setBoard(updated)
+  }
+
+  function addLocalGalleryItem(kind, item) {
+    if (kind === 'videos' && item.url?.startsWith('blob:')) {
+      setSessionVideos(prev => [{ ...item, localOnly: true }, ...prev])
+      return
+    }
+    setLocalGallery(localGalleryStore.add(kind, item))
+  }
+
+  function removeLocalGalleryItem(kind, id) {
+    if (kind === 'videos') {
+      setSessionVideos(prev => prev.filter(v => v.id !== id))
+    }
+    setLocalGallery(localGalleryStore.remove(kind, id))
+  }
+
+  function addLocalAchievementItem(kind, item) {
+    setLocalAchievements(localAchievementsStore.add(kind, item))
+  }
+
+  function removeLocalAchievementItem(kind, id) {
+    setLocalAchievements(localAchievementsStore.remove(kind, id))
   }
 
   const applyBootstrap = useCallback((res) => {
@@ -73,6 +116,9 @@ export default function App() {
     setDbEvents(Array.isArray(res.events) ? res.events : [])
     setDbImageHistory(Array.isArray(res.imageHistory) ? res.imageHistory : [])
     setDbBanner(res.banner || '')
+    setDbClubProfile(res.clubProfile && typeof res.clubProfile === 'object' ? res.clubProfile : {})
+    setDbTeamMembers(Array.isArray(res.teamMembers) ? res.teamMembers : [])
+    setDbSocialLinks(Array.isArray(res.socialLinks) ? res.socialLinks : [])
     if (res.gallery) {
       setGalleryData(res.gallery)
       galleryStorage.write(res.gallery)
@@ -125,6 +171,8 @@ export default function App() {
   useEffect(() => {
     function sync() {
       try { setBoard(readClubBoard()) } catch { /* Keep the last readable board. */ }
+      try { setLocalGallery(localGalleryStore.read()) } catch { /* Keep local gallery items. */ }
+      try { setLocalAchievements(localAchievementsStore.read()) } catch { /* Keep local achievement items. */ }
       if (!backendAvailable) {
         try { setGalleryData(galleryStorage.read()) } catch { /* Keep last state. */ }
         try { setAchieveData(achievementsStorage.read()) } catch { /* Keep last state. */ }
@@ -158,6 +206,17 @@ export default function App() {
   }, [])
 
   useEffect(() => {
+    function onGlobalKey(e) {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setSearchOpen(prev => !prev)
+      }
+    }
+    window.addEventListener('keydown', onGlobalKey)
+    return () => window.removeEventListener('keydown', onGlobalKey)
+  }, [])
+
+  useEffect(() => {
     const url = import.meta.env.VITE_CLUB_DATA_URL
     if (!url) return
     const controller = new AbortController()
@@ -178,19 +237,44 @@ export default function App() {
     return () => controller.abort()
   }, [])
 
-  const allEvents = backendAvailable
-    ? [...data.events, ...dbEvents]
-    : [...data.events, ...board.localEvents]
+  const allEvents = useMemo(
+    () => (backendAvailable ? mergeById([...data.events, ...dbEvents], board.localEvents) : [...data.events, ...board.localEvents]),
+    [backendAvailable, data.events, dbEvents, board.localEvents]
+  )
+
+  const mergedGallery = useMemo(() => ({
+    photos: mergeById(localGallery.photos, galleryData?.photos),
+    albums: mergeById(localGallery.albums, galleryData?.albums),
+    videos: mergeById([...sessionVideos, ...localGallery.videos], galleryData?.videos),
+    beforeAfter: mergeById(localGallery.beforeAfter, galleryData?.beforeAfter),
+    featured: mergeById(localGallery.featured, galleryData?.featured),
+  }), [localGallery, sessionVideos, galleryData])
+
+  const mergedAchievements = useMemo(() => ({
+    impactStats: mergeById(localAchievements.impactStats, achieveData?.impactStats),
+    awards: mergeById(localAchievements.awards, achieveData?.awards),
+    certificates: mergeById(localAchievements.certificates, achieveData?.certificates),
+    timeline: mergeById(localAchievements.timeline, achieveData?.timeline),
+    hallOfFame: mergeById(localAchievements.hallOfFame, achieveData?.hallOfFame),
+    stories: mergeById(localAchievements.stories, achieveData?.stories),
+  }), [localAchievements, achieveData])
 
   const activeBanner = backendAvailable ? (dbBanner || board.banner) : board.banner
   const activeHistory = backendAvailable
     ? [...new Set([...(dbImageHistory || []), ...(board.imageHistory || [])])]
     : board.imageHistory
+  const activeTeam = backendAvailable && dbTeamMembers.length > 0 ? dbTeamMembers : data.team
+  const activeSocialLinks = backendAvailable && dbSocialLinks.length > 0 ? dbSocialLinks : data.socialLinks
 
   const Page = pages[page]
   return (
     <>
-      <Navbar names={names} page={page} currentUser={currentUser} />
+      <Navbar
+        names={names}
+        page={page}
+        currentUser={currentUser}
+        onOpenSearch={() => setSearchOpen(true)}
+      />
       <main tabIndex="-1" className="shell flex-1">
         {loadError && <p role="status">Club updates are unavailable. Showing the saved club information.</p>}
         <div key={page} className="page-enter">
@@ -198,11 +282,18 @@ export default function App() {
             <Page
               {...data}
               events={allEvents}
+              team={activeTeam}
+              socialLinks={activeSocialLinks}
+              clubProfile={dbClubProfile}
               banner={activeBanner}
               imageHistory={activeHistory}
               saveBoard={saveBoard}
-              galleryData={galleryData}
-              achieveData={achieveData}
+              galleryData={mergedGallery}
+              onAddLocalGallery={addLocalGalleryItem}
+              onRemoveLocalGallery={removeLocalGalleryItem}
+              achieveData={mergedAchievements}
+              onAddLocalAchievement={addLocalAchievementItem}
+              onRemoveLocalAchievement={removeLocalAchievementItem}
               loading={loading}
               apiError={apiError}
               onRetry={refreshAll}
@@ -215,8 +306,16 @@ export default function App() {
           </Suspense>
         </div>
       </main>
-      <Footer links={data.socialLinks} />
+      <Footer links={activeSocialLinks} clubProfile={dbClubProfile} />
       <ToastHost />
+      <CommandPalette
+        open={searchOpen}
+        onClose={() => setSearchOpen(false)}
+        pages={names}
+        events={allEvents}
+        galleryData={mergedGallery}
+        achieveData={mergedAchievements}
+      />
       <button
         type="button"
         className={`scroll-to-top${showScrollTop ? ' visible' : ''}`}

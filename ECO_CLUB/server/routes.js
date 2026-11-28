@@ -85,19 +85,42 @@ function normalizeAlbumId(db, albumId) {
   return row ? row.id : null
 }
 
-function getSettings(db) {
-  const bannerRow = db.prepare("SELECT value FROM settings WHERE key = 'events_banner'").get()
-  const historyRow = db.prepare("SELECT value FROM settings WHERE key = 'image_history'").get()
-  let imageHistory = []
+function parseJsonSetting(raw, fallback) {
   try {
-    const parsed = JSON.parse(historyRow?.value || '[]')
-    if (Array.isArray(parsed)) imageHistory = parsed
+    const parsed = JSON.parse(raw || '')
+    return parsed ?? fallback
   } catch {
-    imageHistory = []
+    return fallback
   }
+}
+
+function sanitizeSocialUrl(value) {
+  if (!value || typeof value !== 'string') return ''
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  if (trimmed.startsWith('mailto:')) return trimmed
+  return sanitizeUrl(trimmed)
+}
+
+function getSettings(db) {
+  const rows = db.prepare('SELECT key, value FROM settings').all()
+  const map = Object.fromEntries(rows.map(r => [r.key, r.value]))
+  const parsedHistory = parseJsonSetting(map.image_history, [])
+  const parsedProfile = parseJsonSetting(map.club_profile, {})
+  const parsedTeam = parseJsonSetting(map.team_members, [])
+  const parsedLinks = parseJsonSetting(map.social_links, [])
+
   return {
-    banner: bannerRow?.value || '',
-    imageHistory,
+    banner: map.events_banner || '',
+    imageHistory: Array.isArray(parsedHistory) ? parsedHistory : [],
+    clubProfile: {
+      vision: typeof parsedProfile?.vision === 'string' ? parsedProfile.vision : '',
+      mission: typeof parsedProfile?.mission === 'string' ? parsedProfile.mission : '',
+      email: typeof parsedProfile?.email === 'string' ? parsedProfile.email : '',
+      location: typeof parsedProfile?.location === 'string' ? parsedProfile.location : '',
+    },
+    teamMembers: Array.isArray(parsedTeam) ? parsedTeam : [],
+    socialLinks: Array.isArray(parsedLinks) ? parsedLinks : [],
   }
 }
 
@@ -519,6 +542,9 @@ export function createApiHandler({ db, secret, uploadDir, distDir }) {
           events: queryEvents(db, user),
           banner: settings.banner,
           imageHistory: settings.imageHistory,
+          clubProfile: settings.clubProfile,
+          teamMembers: settings.teamMembers,
+          socialLinks: settings.socialLinks,
           gallery: queryGallery(db, user),
           achievements: queryAchievements(db, user),
         })
@@ -677,6 +703,48 @@ export function createApiHandler({ db, secret, uploadDir, distDir }) {
           db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
             'image_history',
             JSON.stringify(clean),
+            now
+          )
+        }
+        if (body.clubProfile && typeof body.clubProfile === 'object') {
+          const profile = {
+            vision: String(body.clubProfile.vision || '').trim().slice(0, 1200),
+            mission: String(body.clubProfile.mission || '').trim().slice(0, 1200),
+            email: String(body.clubProfile.email || '').trim().slice(0, 160),
+            location: String(body.clubProfile.location || '').trim().slice(0, 200),
+          }
+          db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+            'club_profile',
+            JSON.stringify(profile),
+            now
+          )
+        }
+        if (Array.isArray(body.teamMembers)) {
+          const cleanTeam = body.teamMembers
+            .map(m => ({
+              id: String(m?.id || 'member-' + crypto.randomUUID()),
+              name: String(m?.name || '').trim().slice(0, 120),
+              role: String(m?.role || '').trim().slice(0, 120),
+              bio: String(m?.bio || '').trim().slice(0, 500),
+              category: String(m?.category || 'student').trim().slice(0, 40),
+            }))
+            .filter(m => Boolean(m.name))
+          db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+            'team_members',
+            JSON.stringify(cleanTeam),
+            now
+          )
+        }
+        if (Array.isArray(body.socialLinks)) {
+          const cleanLinks = body.socialLinks
+            .map(l => ({
+              label: String(l?.label || '').trim().slice(0, 60),
+              url: sanitizeSocialUrl(l?.url || ''),
+            }))
+            .filter(l => Boolean(l.label && l.url))
+          db.prepare('INSERT OR REPLACE INTO settings (key, value, updated_at) VALUES (?, ?, ?)').run(
+            'social_links',
+            JSON.stringify(cleanLinks),
             now
           )
         }
